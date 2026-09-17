@@ -98,12 +98,13 @@ function SyncedBoardCanvas({ boardId, canEdit, onCollaboratorsChange, onConnecti
     uri,
     assets,
   });
+  const syncError = store.status === "error" ? store.error.message : undefined;
   useEffect(() => {
     if (store.status !== "loading") return;
-    const timer = window.setTimeout(() => { setSlowConnection(true); onConnectionUnavailable("The collaboration service did not finish connecting. Check that the local worker is running, then retry."); }, 8_000);
+    const timer = window.setTimeout(() => { setSlowConnection(true); onConnectionUnavailable("The collaboration service did not finish connecting. Check that npm run dev is running, then retry."); }, 8_000);
     return () => window.clearTimeout(timer);
   }, [onConnectionUnavailable, store.status]);
-  useEffect(() => { if (store.status === "error") onConnectionUnavailable(store.error.message); }, [onConnectionUnavailable, store]);
+  useEffect(() => { if (syncError) onConnectionUnavailable(syncError); }, [onConnectionUnavailable, syncError]);
   if (store.status === "loading") return <div className="canvas-loading"><div><strong>{slowConnection ? "Collaboration service is taking longer than expected." : "Connecting to the board…"}</strong>{slowConnection && <p>Check that the collaboration worker is running, then refresh this board.</p>}</div></div>;
   if (store.status === "error") return <div className="canvas-loading canvas-error"><div><strong>Couldn’t connect to this board.</strong><p>{store.error.message}</p></div></div>;
   return <><Tldraw store={store.store} shapeUtils={mallowShapeUtils} components={components} onMount={setEditor} />{editor && <ActiveParticipants editor={editor} onChange={onCollaboratorsChange} />}</>;
@@ -111,19 +112,19 @@ function SyncedBoardCanvas({ boardId, canEdit, onCollaboratorsChange, onConnecti
 
 export function BoardCanvas({ boardId, canEdit = true, onCollaboratorsChange }: { boardId: string; canEdit?: boolean; onCollaboratorsChange?: (participants: ActiveParticipant[]) => void }) {
   const [connection, setConnection] = useState<{ status: "checking" | "ready" | "unavailable"; message?: string }>({ status: "checking" }); const [attempt, setAttempt] = useState(0);
+  const markUnavailable = useCallback((message: string) => setConnection({ status: "unavailable", message }), []);
   const checkCollaborationService = useCallback(async () => {
     setConnection({ status: "checking" });
-    const controller = new AbortController(); const timeout = window.setTimeout(() => controller.abort(), 3_000);
     try {
-      const response = await fetch(`${collaborationHttpBase()}/health`, { cache: "no-store", signal: controller.signal });
-      if (!response.ok) throw new Error(`The collaboration worker returned ${response.status}.`);
+      const response = await fetch("/api/collaboration/health", { cache: "no-store" });
+      if (!response.ok) throw new Error("The collaboration worker is unavailable.");
       setConnection({ status: "ready" });
     } catch {
-      setConnection({ status: "unavailable", message: "The collaboration worker is unavailable. Start it with npm run dev (or npm run worker:dev) and retry." });
-    } finally { window.clearTimeout(timeout); }
-  }, []);
+      markUnavailable("The collaboration worker is unavailable. Start it with npm run dev and retry.");
+    }
+  }, [markUnavailable]);
   useEffect(() => { const timer = window.setTimeout(() => { void checkCollaborationService(); }, 0); return () => window.clearTimeout(timer); }, [attempt, checkCollaborationService]);
   if (connection.status === "checking") return <div className="canvas-loading"><div><strong>Checking collaboration service…</strong></div></div>;
   if (connection.status === "unavailable") return <div className="canvas-loading canvas-error"><div><strong>Couldn’t connect to this board.</strong><p>{connection.message}</p><button className="button" onClick={() => setAttempt((value) => value + 1)}>Retry connection</button></div></div>;
-  return <SyncedBoardCanvas key={attempt} boardId={boardId} canEdit={canEdit} onCollaboratorsChange={onCollaboratorsChange} onConnectionUnavailable={(message) => setConnection({ status: "unavailable", message })} />;
+  return <SyncedBoardCanvas key={attempt} boardId={boardId} canEdit={canEdit} onCollaboratorsChange={onCollaboratorsChange} onConnectionUnavailable={markUnavailable} />;
 }

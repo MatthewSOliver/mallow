@@ -6,7 +6,7 @@ Mallow is a collaborative whiteboard built with Next.js, Better Auth, Prisma/Pos
 
 1. Copy `.env.example` to `.env` and supply a PostgreSQL `DATABASE_URL`, Better Auth secret, collaboration secret, and a distinct `EXPORT_WORKER_SECRET`.
 2. Run `npm install`, then `npm run db:generate` and `npm run db:migrate`.
-3. Start the app and collaboration runtime together with `npm run dev`; use `npm run dev:app` only when the worker is already running separately. Start the private renderer with `npm run export:worker` when testing exports.
+3. Start the app and collaboration runtime together with `npm run dev`; do not use a Next-only development server for whiteboard work. If one is already running, stop it and restart with `npm run dev`. Start the private renderer with `npm run export:worker` when testing exports.
 
 For local automatic-history indexing, set `HISTORY_CALLBACK_URL=http://127.0.0.1:3000/api/internal/history/version` in `worker/.dev.vars`, alongside the collaboration secrets. The export worker additionally reads `MALLOW_APP_URL`, `COLLABORATION_WORKER_URL`, `EXPORT_WORKER_SECRET`, and `COLLABORATION_WORKER_SECRET`; it is deliberately private and should never be exposed through a browser route.
 
