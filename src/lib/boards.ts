@@ -81,4 +81,55 @@ export async function inviteByUsername(boardId: string, principal: Principal, us
   return prisma.boardMembership.upsert({ where: { boardId_userId: { boardId, userId: user.id } }, update: { role }, create: { boardId, userId: user.id, role } });
 }
 
+export async function transferOwnership(boardId: string, principal: Principal, recipientUserId: string) {
+  const board = await requireOwner(boardId, principal);
+  if (principal.kind !== "user") throw new Error("Claim this guest board with an account before transferring ownership.");
+  const recipient = await prisma.boardMembership.findUnique({ where: { boardId_userId: { boardId, userId: recipientUserId } } });
+  if (!recipient) throw new Error("The new owner must already be a board member.");
+  await prisma.$transaction([
+    prisma.board.update({ where: { id: board.id }, data: { ownerUserId: recipientUserId, ownerGuestId: null } }),
+    prisma.boardMembership.update({ where: { boardId_userId: { boardId, userId: recipientUserId } }, data: { role: BoardRole.OWNER } }),
+    prisma.boardMembership.update({ where: { boardId_userId: { boardId, userId: principal.id } }, data: { role: BoardRole.EDITOR } }),
+    prisma.boardAuditEvent.create({ data: { boardId, actorKey: principal.key, action: "ownership.transferred", targetKey: `user:${recipientUserId}` } }),
+  ]);
+}
+
+export async function removeMember(boardId: string, principal: Principal, userId: string, removeContributions: boolean) {
+  await requireOwner(boardId, principal);
+  const board = await prisma.board.findUnique({ where: { id: boardId } });
+  if (!board || board.ownerUserId === userId) throw new Error("Transfer ownership before removing the owner.");
+  await prisma.$transaction([
+    prisma.boardMembership.deleteMany({ where: { boardId, userId } }),
+    prisma.boardBan.upsert({ where: { id: `${boardId}:${userId}` }, update: { reinstatedAt: null }, create: { id: `${boardId}:${userId}`, boardId, userId } }),
+    prisma.boardAuditEvent.create({ data: { boardId, actorKey: principal.key, action: removeContributions ? "member.removed-and-contributions-pending" : "member.removed", targetKey: `user:${userId}` } }),
+  ]);
+}
+
+export async function reinstateMember(boardId: string, principal: Principal, userId: string) {
+  await requireOwner(boardId, principal);
+  await prisma.boardBan.updateMany({ where: { boardId, userId, reinstatedAt: null }, data: { reinstatedAt: new Date() } });
+  await prisma.boardAuditEvent.create({ data: { boardId, actorKey: principal.key, action: "member.reinstated", targetKey: `user:${userId}` } });
+}
+
+export async function softDeleteBoard(boardId: string, principal: Principal) {
+  await requireOwner(boardId, principal);
+  const now = new Date(); const purgeAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  return prisma.board.update({ where: { id: boardId }, data: { deletedAt: now, purgeAt } });
+}
+
+export async function recoverBoard(boardId: string, principal: Principal) {
+  const board = await prisma.board.findUnique({ where: { id: boardId } });
+  if (!board || !board.deletedAt || (principal.kind === "user" ? board.ownerUserId !== principal.id : board.ownerGuestId !== principal.id)) throw new Error("Board cannot be recovered.");
+  return prisma.board.update({ where: { id: boardId }, data: { deletedAt: null, purgeAt: null } });
+}
+
+export async function claimGuestBoards(userId: string, guestId: string) {
+  const guestBoards = await prisma.board.findMany({ where: { ownerGuestId: guestId, deletedAt: null }, select: { id: true } });
+  await prisma.$transaction([
+    prisma.board.updateMany({ where: { ownerGuestId: guestId }, data: { ownerUserId: userId, ownerGuestId: null } }),
+    ...guestBoards.map((board) => prisma.boardMembership.upsert({ where: { boardId_userId: { boardId: board.id, userId } }, update: { role: BoardRole.OWNER }, create: { boardId: board.id, userId, role: BoardRole.OWNER } })),
+  ]);
+  return guestBoards.length;
+}
+
 export { BoardRole };
