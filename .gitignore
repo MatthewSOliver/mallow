@@ -8,5 +8,6 @@ playwright-report
 test-results
 src/generated
 .wrangler
+worker/.wrangler
 dev.db
 *.tsbuildinfo

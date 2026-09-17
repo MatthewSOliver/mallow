@@ -24,6 +24,9 @@ export class BoardRoom extends DurableObject<Env> {
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected a WebSocket.", { status: 426 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
+    // Cloudflare does not begin delivering messages to the server half of a pair
+    // until it is explicitly accepted. tldraw then attaches its sync listeners.
+    server.accept();
     this.room.handleSocketConnect({ sessionId: crypto.randomUUID(), socket: server as never, isReadonly: claims.role === "VIEWER", meta: claims });
     return new Response(null, { status: 101, webSocket: client });
   }
