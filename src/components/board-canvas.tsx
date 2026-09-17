@@ -2,7 +2,7 @@
 
 import { useSync } from "@tldraw/sync";
 import { Tldraw, type TLAssetStore } from "tldraw";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import "tldraw/tldraw.css";
 
 export function BoardCanvas({ boardId }: { boardId: string }) {
@@ -19,14 +19,15 @@ export function BoardCanvas({ boardId }: { boardId: string }) {
     },
     resolve(asset) { return "src" in asset.props ? asset.props.src : null; },
   }), [boardId]);
+  const uri = useCallback(async () => {
+    const response = await fetch(`/api/boards/${boardId}/collaboration-token`, { method: "POST" });
+    if (!response.ok) throw new Error("Unable to join this board.");
+    const { token } = await response.json() as { token: string };
+    const base = process.env.NEXT_PUBLIC_COLLABORATION_URL ?? "ws://127.0.0.1:8787";
+    return `${base}/rooms/${boardId}?token=${encodeURIComponent(token)}`;
+  }, [boardId]);
   const store = useSync({
-    uri: async () => {
-      const response = await fetch(`/api/boards/${boardId}/collaboration-token`, { method: "POST" });
-      if (!response.ok) throw new Error("Unable to join this board.");
-      const { token } = await response.json() as { token: string };
-      const base = process.env.NEXT_PUBLIC_COLLABORATION_URL ?? "ws://127.0.0.1:8787";
-      return `${base}/rooms/${boardId}?token=${encodeURIComponent(token)}`;
-    },
+    uri,
     assets,
   });
   return <Tldraw store={store} />;
