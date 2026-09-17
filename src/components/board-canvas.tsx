@@ -57,7 +57,7 @@ function TextColorControl({ editor }: { editor: Editor }) {
 }
 
 export function BoardCanvas({ boardId, canEdit = true, onCollaboratorsChange }: { boardId: string; canEdit?: boolean; onCollaboratorsChange?: (participants: ActiveParticipant[]) => void }) {
-  const [editor, setEditor] = useState<Editor | null>(null);
+  const [editor, setEditor] = useState<Editor | null>(null); const [slowConnection, setSlowConnection] = useState(false);
   const assets = useMemo<TLAssetStore>(() => ({
     async upload(asset, file) {
       const response = await fetch(`/api/boards/${boardId}/collaboration-token`, { method: "POST" });
@@ -82,5 +82,12 @@ export function BoardCanvas({ boardId, canEdit = true, onCollaboratorsChange }: 
     uri,
     assets,
   });
-  return <><Tldraw store={store} onMount={setEditor} />{editor && <ActiveParticipants editor={editor} onChange={onCollaboratorsChange} />}{editor && canEdit && <TextColorControl editor={editor} />}</>;
+  useEffect(() => {
+    if (store.status !== "loading") return;
+    const timer = window.setTimeout(() => setSlowConnection(true), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [store.status]);
+  if (store.status === "loading") return <div className="canvas-loading"><div><strong>{slowConnection ? "Collaboration service is taking longer than expected." : "Connecting to the board…"}</strong>{slowConnection && <p>Check that the collaboration worker is running, then refresh this board.</p>}</div></div>;
+  if (store.status === "error") return <div className="canvas-loading canvas-error"><div><strong>Couldn’t connect to this board.</strong><p>{store.error.message}</p><button className="button" onClick={() => window.location.reload()}>Retry connection</button></div></div>;
+  return <><Tldraw store={store.store} onMount={setEditor} />{editor && <ActiveParticipants editor={editor} onChange={onCollaboratorsChange} />}{editor && canEdit && <TextColorControl editor={editor} />}</>;
 }
