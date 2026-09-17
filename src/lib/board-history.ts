@@ -1,10 +1,9 @@
 import { BoardVersionKind, ExportKind, ExportStatus } from "@/generated/prisma/client";
 import { requireEditor, requireOwner } from "@/lib/boards";
 import type { Principal } from "@/lib/guest";
+import { automaticVersionExpiry, EXPORT_RETENTION_MS, isCheckpointLabel, isTimelapseDuration, shouldCompactAutomaticVersion } from "@/lib/history-policy";
 import { prisma } from "@/lib/prisma";
 
-const AUTOMATIC_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
-const EXPORT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 type WorkerSnapshot = { snapshotKey: string; documentClock?: number; byteSize?: number };
 
@@ -30,15 +29,10 @@ export async function getExportSource(boardId: string, snapshotKey: string) {
   return callHistoryWorker<unknown>(`/internal/boards/${boardId}/history/source`, { snapshotKey });
 }
 
-async function nextSequence(boardId: string) {
-  const latest = await prisma.boardVersion.findFirst({ where: { boardId }, orderBy: { sequence: "desc" }, select: { sequence: true } });
-  return (latest?.sequence ?? 0) + 1;
-}
-
 export async function createCheckpoint(boardId: string, principal: Principal, label: string) {
   await requireEditor(boardId, principal);
   const cleanLabel = label.trim().slice(0, 100);
-  if (!cleanLabel) throw new Error("Give this checkpoint a name.");
+  if (!isCheckpointLabel(cleanLabel)) throw new Error("Give this checkpoint a name of up to 100 characters.");
   const snapshot = await callHistoryWorker<WorkerSnapshot>(`/internal/boards/${boardId}/history/snapshot`, { reason: "checkpoint" });
   return prisma.$transaction(async (tx) => {
     const latest = await tx.boardVersion.findFirst({ where: { boardId }, orderBy: { sequence: "desc" }, select: { sequence: true } });
@@ -84,7 +78,7 @@ export async function recordReplayEvent(input: { boardId: string; objectKey: str
     const previous = await tx.boardReplayEvent.findFirst({ where: { boardId: input.boardId }, orderBy: { sequence: "desc" }, select: { sequence: true } });
     return tx.boardReplayEvent.create({ data: {
       boardId: input.boardId, sequence: (previous?.sequence ?? 0) + 1, actorKey: input.actorKey, kind: "sync-message", objectKey: input.objectKey,
-      documentClock: input.documentClock ?? 0, cursorCaptured: Boolean(input.cursorCaptured), expiresAt: new Date(Date.now() + AUTOMATIC_RETENTION_MS),
+      documentClock: input.documentClock ?? 0, cursorCaptured: Boolean(input.cursorCaptured), expiresAt: automaticVersionExpiry(),
     } });
   });
 }
@@ -105,7 +99,7 @@ export async function queueExport(boardId: string, principal: Principal, options
   if (options.includeCursors && (!access.board.captureCursors || options.kind !== ExportKind.TIMELAPSE_MP4)) throw new Error("Cursor paths are unavailable for this export.");
   const snapshot = version ?? await callHistoryWorker<WorkerSnapshot>(`/internal/boards/${boardId}/history/snapshot`, { reason: "export" });
   const seconds = options.kind === ExportKind.TIMELAPSE_MP4 ? (options.timelapseSeconds ?? 30) : undefined;
-  if (seconds && ![15, 30, 60].includes(seconds)) throw new Error("Timelapses must be 15, 30, or 60 seconds.");
+  if (seconds && !isTimelapseDuration(seconds)) throw new Error("Timelapses must be 15, 30, or 60 seconds.");
   const job = await prisma.exportJob.create({ data: {
     boardId, versionId: version?.id, kind: options.kind, includeCursors: Boolean(options.includeCursors), timelapseSeconds: seconds,
     requestedByKey: principal.key, sourceSnapshotKey: version?.snapshotKey ?? snapshot.snapshotKey,
@@ -121,11 +115,11 @@ export async function recordAutomaticVersion(input: { boardId: string; snapshotK
   if (!board || board.deletedAt) return null;
   const newest = await prisma.boardVersion.findFirst({ where: { boardId: input.boardId, kind: BoardVersionKind.AUTO }, orderBy: { createdAt: "desc" } });
   // A worker retry or an idle batch with the same document clock is not a new version.
-  if (newest?.documentClock === (input.documentClock ?? 0)) return newest;
+  if (shouldCompactAutomaticVersion(newest?.documentClock, input.documentClock ?? 0)) return newest;
   return prisma.$transaction(async (tx) => tx.boardVersion.create({ data: {
-    boardId: input.boardId, sequence: await nextSequence(input.boardId), kind: BoardVersionKind.AUTO, snapshotKey: input.snapshotKey,
+    boardId: input.boardId, sequence: ((await tx.boardVersion.findFirst({ where: { boardId: input.boardId }, orderBy: { sequence: "desc" }, select: { sequence: true } }))?.sequence ?? 0) + 1, kind: BoardVersionKind.AUTO, snapshotKey: input.snapshotKey,
     documentClock: input.documentClock ?? 0, byteSize: input.byteSize, actorKey: input.actorKey ?? "system:sync",
-    expiresAt: new Date(Date.now() + AUTOMATIC_RETENTION_MS),
+    expiresAt: automaticVersionExpiry(),
   } }));
 }
 
