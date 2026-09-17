@@ -1,0 +1,79 @@
+import { createHash, randomBytes } from "node:crypto";
+import { BoardRole, type Board } from "@/generated/prisma/client";
+import type { Principal } from "@/lib/guest";
+import { prisma } from "@/lib/prisma";
+
+export type BoardAccess = { board: Board; role: BoardRole; principal: Principal };
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const slug = () => randomBytes(9).toString("base64url").toLowerCase();
+
+export async function createBoard(principal: Principal, title = "Untitled board") {
+  const board = await prisma.board.create({ data: principal.kind === "user" ? {
+    slug: slug(), title, ownerUserId: principal.id,
+    memberships: { create: { userId: principal.id, role: BoardRole.OWNER } },
+  } : {
+    slug: slug(), title, ownerGuestId: principal.id,
+    guestAccess: { create: { guestIdentityId: principal.id, role: BoardRole.OWNER } },
+  } });
+  await prisma.boardAuditEvent.create({ data: { boardId: board.id, actorKey: principal.key, action: "board.created" } });
+  return board;
+}
+
+export async function getBoardAccess(slugValue: string, principal: Principal): Promise<BoardAccess | null> {
+  const board = await prisma.board.findUnique({ where: { slug: slugValue } });
+  if (!board || board.deletedAt) return null;
+  const ban = await prisma.boardBan.findFirst({ where: { boardId: board.id, reinstatedAt: null, ...(principal.kind === "user" ? { userId: principal.id } : { guestIdentityId: principal.id }) } });
+  if (ban) return null;
+  const access = principal.kind === "user"
+    ? await prisma.boardMembership.findUnique({ where: { boardId_userId: { boardId: board.id, userId: principal.id } } })
+    : await prisma.guestBoardAccess.findUnique({ where: { boardId_guestIdentityId: { boardId: board.id, guestIdentityId: principal.id } } });
+  return access ? { board, role: access.role, principal } : null;
+}
+
+export async function requireOwner(boardId: string, principal: Principal) {
+  const board = await prisma.board.findUnique({ where: { id: boardId } });
+  if (!board || board.deletedAt) throw new Error("Board not found.");
+  const isOwner = principal.kind === "user" ? board.ownerUserId === principal.id : board.ownerGuestId === principal.id;
+  if (!isOwner) throw new Error("Only the board owner can do that.");
+  return board;
+}
+
+export async function updateBoardTitle(boardId: string, principal: Principal, title: string) {
+  await requireOwner(boardId, principal);
+  return prisma.board.update({ where: { id: boardId }, data: { title: title.trim().slice(0, 120) || "Untitled board" } });
+}
+
+export async function createShareLink(boardId: string, principal: Principal, role: BoardRole) {
+  await requireOwner(boardId, principal);
+  if (role === BoardRole.OWNER) throw new Error("Share links cannot grant ownership.");
+  const secret = randomBytes(24).toString("base64url");
+  const link = await prisma.boardShareLink.create({ data: { boardId, role, secretHash: hash(secret) } });
+  return { id: link.id, token: `${link.id}.${secret}`, role: link.role };
+}
+
+export async function redeemGuestLink(token: string, guest: Principal) {
+  if (guest.kind !== "guest") throw new Error("Share links are for guests. Invite signed-in collaborators by username.");
+  const [id, secret] = token.split(".");
+  if (!id || !secret) throw new Error("This share link is invalid.");
+  const link = await prisma.boardShareLink.findFirst({ where: { id, secretHash: hash(secret), revokedAt: null }, include: { board: true } });
+  if (!link || link.board.deletedAt) throw new Error("This share link is no longer available.");
+  const banned = await prisma.boardBan.findFirst({ where: { boardId: link.boardId, guestIdentityId: guest.id, reinstatedAt: null } });
+  if (banned) throw new Error("You no longer have access to this board.");
+  await prisma.guestBoardAccess.upsert({ where: { boardId_guestIdentityId: { boardId: link.boardId, guestIdentityId: guest.id } }, update: { role: link.role, linkId: link.id }, create: { boardId: link.boardId, guestIdentityId: guest.id, role: link.role, linkId: link.id } });
+  return link.board;
+}
+
+export async function listBoards(principal: Principal) {
+  if (principal.kind === "user") return prisma.board.findMany({ where: { deletedAt: null, memberships: { some: { userId: principal.id } } }, orderBy: { updatedAt: "desc" }, include: { ownerUser: { select: { name: true, image: true } }, memberships: { where: { userId: principal.id }, select: { role: true } } } });
+  return prisma.board.findMany({ where: { deletedAt: null, guestAccess: { some: { guestIdentityId: principal.id } } }, orderBy: { updatedAt: "desc" }, include: { guestAccess: { where: { guestIdentityId: principal.id }, select: { role: true } } } });
+}
+
+export async function inviteByUsername(boardId: string, principal: Principal, username: string, role: BoardRole) {
+  await requireOwner(boardId, principal);
+  if (role === BoardRole.OWNER) throw new Error("Transfer ownership instead.");
+  const user = await prisma.user.findUnique({ where: { username: username.trim().toLowerCase() } });
+  if (!user) throw new Error("No account uses that username.");
+  return prisma.boardMembership.upsert({ where: { boardId_userId: { boardId, userId: user.id } }, update: { role }, create: { boardId, userId: user.id, role } });
+}
+
+export { BoardRole };
