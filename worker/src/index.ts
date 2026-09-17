@@ -109,6 +109,31 @@ export class BoardRoom extends DurableObject<Env> {
     return this.saveSnapshot(boardId);
   }
 
+  /**
+   * Earlier clients wrote arbitrary hex values as dynamic tldraw color-style keys.
+   * Style keys are validated before a remote client's theme has loaded, which can leave a
+   * room stuck during sync. Keep custom colors in metadata and retain a built-in fallback.
+   */
+  private normalizeLegacyColors() {
+    const snapshot = this.room.getCurrentSnapshot() as { document?: { store?: Record<string, unknown> } };
+    const records = snapshot.document?.store;
+    if (!records) return;
+    let changed = false;
+    for (const record of Object.values(records) as Array<{ typeName?: string; type?: string; meta?: Record<string, unknown>; props?: Record<string, unknown> }>) {
+      if (record.typeName !== "shape" || !record.props) continue;
+      const color = typeof record.props.color === "string" ? record.props.color : undefined;
+      const labelColor = typeof record.props.labelColor === "string" ? record.props.labelColor : undefined;
+      const hexFrom = (value?: string) => value?.match(/^mallow-([0-9a-f]{6})$/i)?.[1];
+      const objectHex = hexFrom(color); const textHex = hexFrom(labelColor) ?? (record.type === "text" ? objectHex : undefined);
+      if (!objectHex && !textHex) continue;
+      record.meta = { ...record.meta, ...(objectHex ? { mallowObjectColor: `#${objectHex}` } : {}), ...(textHex ? { mallowTextColor: `#${textHex}` } : {}) };
+      if (objectHex) record.props.color = "black";
+      if (hexFrom(labelColor)) record.props.labelColor = "black";
+      changed = true;
+    }
+    if (changed) this.room.loadSnapshot(snapshot as never);
+  }
+
   private async readSnapshot(boardId: string, snapshotKey: string) {
     if (!snapshotKey.startsWith(`history/${boardId}/snapshots/`)) throw new Error("Snapshot does not belong to this board.");
     const object = await this.env.BOARD_ASSETS.get(snapshotKey);
@@ -134,6 +159,7 @@ export class BoardRoom extends DurableObject<Env> {
     }
     const claims = await verify(request, this.env);
     this.boardId = claims.boardId;
+    this.normalizeLegacyColors();
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected a WebSocket.", { status: 426 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);

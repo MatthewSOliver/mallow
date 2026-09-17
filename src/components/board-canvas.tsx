@@ -1,17 +1,12 @@
 "use client";
 
 import { useSync } from "@tldraw/sync";
-import { DEFAULT_THEME, DefaultColorStyle, DefaultFillStyle, Tldraw, type Editor, type TLAssetStore } from "tldraw";
+import { ArrowShapeUtil, DefaultColorStyle, DefaultFillStyle, DrawShapeUtil, GeoShapeUtil, LineShapeUtil, NoteShapeUtil, TextShapeUtil, Tldraw, type Editor, type TLAssetStore } from "tldraw";
 import { useValue } from "@tldraw/state-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import "tldraw/tldraw.css";
 
 const HEX = /^#[0-9a-f]{6}$/i;
-
-function contrast(hex: string) {
-  const [r, g, b] = [hex.slice(1, 3), hex.slice(3, 5), hex.slice(5, 7)].map((value) => Number.parseInt(value, 16));
-  return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? "#111111" : "#ffffff";
-}
 
 function hslToHex(hue: number, saturation: number, lightness: number) {
   const a = saturation * Math.min(lightness, 1 - lightness); const f = (n: number) => {
@@ -21,15 +16,20 @@ function hslToHex(hue: number, saturation: number, lightness: number) {
   return `#${[f(0), f(8), f(4)].map((value) => Math.round(255 * value).toString(16).padStart(2, "0")).join("")}`;
 }
 
-function addCustomColor(editor: Editor, hex: string) {
-  const color = hex.toLowerCase(); const key = `mallow-${color.slice(1)}`;
-  const current = editor.getTheme("default") ?? DEFAULT_THEME;
-  if (!(key in current.colors.light)) {
-    const custom = { solid: color, fill: color, linedFill: color, frameHeadingStroke: color, frameHeadingFill: color, frameStroke: color, frameFill: color, frameText: contrast(color), noteFill: color, noteText: contrast(color), semi: `${color}33`, pattern: color, highlightSrgb: color, highlightP3: color };
-    editor.updateTheme({ ...current, colors: { light: { ...current.colors.light, [key]: custom }, dark: { ...current.colors.dark, [key]: custom } } } as typeof current);
-  }
-  return key;
+function customColor(shape: { meta: Record<string, unknown> }, name: "mallowTextColor" | "mallowObjectColor") {
+  const value = shape.meta[name]; return typeof value === "string" && HEX.test(value) ? value : undefined;
 }
+
+// Custom colors are metadata, not tldraw style keys. That makes incoming board records valid
+// before a collaborator mounts a theme and keeps arbitrary hex values portable between devices.
+const mallowShapeUtils = [
+  TextShapeUtil.configure({ getCustomDisplayValues: (_editor, shape) => { const color = customColor(shape, "mallowTextColor"); return color ? { color } : {}; } }),
+  NoteShapeUtil.configure({ getCustomDisplayValues: (_editor, shape) => { const object = customColor(shape, "mallowObjectColor"); const text = customColor(shape, "mallowTextColor"); return { ...(object ? { noteBackgroundColor: object } : {}), ...(text ? { labelColor: text } : {}) }; } }),
+  GeoShapeUtil.configure({ getCustomDisplayValues: (_editor, shape) => { const object = customColor(shape, "mallowObjectColor"); const text = customColor(shape, "mallowTextColor"); return { ...(object ? { strokeColor: object, fillColor: object, patternFillFallbackColor: object } : {}), ...(text ? { labelColor: text } : {}) }; } }),
+  ArrowShapeUtil.configure({ getCustomDisplayValues: (_editor, shape) => { const object = customColor(shape, "mallowObjectColor"); const text = customColor(shape, "mallowTextColor"); return { ...(object ? { strokeColor: object } : {}), ...(text ? { labelColor: text } : {}) }; } }),
+  DrawShapeUtil.configure({ getCustomDisplayValues: (_editor, shape) => { const object = customColor(shape, "mallowObjectColor"); return object ? { strokeColor: object } : {}; } }),
+  LineShapeUtil.configure({ getCustomDisplayValues: (_editor, shape) => { const object = customColor(shape, "mallowObjectColor"); return object ? { strokeColor: object } : {}; } }),
+] as const;
 
 export type ActiveParticipant = { name: string; color: string };
 
@@ -39,21 +39,32 @@ function ActiveParticipants({ editor, onChange }: { editor: Editor; onChange?: (
   return null;
 }
 
-function TextColorControl({ editor }: { editor: Editor }) {
-  const [hex, setHex] = useState("#5d43d6"); const [target, setTarget] = useState<"text" | "objects">("text"); const [opacity, setOpacity] = useState(100);
+function SelectionColorControl({ editor }: { editor: Editor }) {
+  const selected = useValue("mallow-selected-shapes", () => editor.getSelectedShapes(), [editor]);
+  if (!selected.length) return null;
+  const textOnly = selected.every((shape) => shape.type === "text");
+  const hasText = selected.some((shape) => "richText" in shape.props && shape.type !== "text");
+  return <ColorPicker key={selected.map((shape) => shape.id).join("")} editor={editor} selected={selected} textOnly={textOnly} hasText={hasText} />;
+}
+
+function ColorPicker({ editor, selected, textOnly, hasText }: { editor: Editor; selected: ReturnType<Editor["getSelectedShapes"]>; textOnly: boolean; hasText: boolean }) {
+  const [hex, setHex] = useState("#5d43d6"); const [target, setTarget] = useState<"text" | "objects">(textOnly ? "text" : "objects"); const [opacity, setOpacity] = useState(Math.round((selected[0]?.opacity ?? 1) * 100));
   function apply(value: string) {
     if (!HEX.test(value)) return;
-    const colorKey = addCustomColor(editor, value);
-    const selected = editor.getSelectedShapes().filter((shape) => target === "text" ? shape.type === "text" : shape.type !== "text");
-    if (selected.length) editor.updateShapes(selected.map((shape) => ({ ...shape, meta: { ...shape.meta, mallowHexColor: value.toLowerCase() }, props: { ...shape.props, color: colorKey, ...(target === "objects" && "fill" in shape.props ? { fill: "solid" } : {}) } })) as never);
-    else if (target === "objects") editor.setStyleForNextShapes(DefaultFillStyle, "solid");
-    // With no selection, this is the color used by the next text/object that is created.
-    editor.setStyleForNextShapes(DefaultColorStyle, colorKey as never);
+    const targets = selected.filter((shape) => target === "text" ? shape.type === "text" || "richText" in shape.props : shape.type !== "text");
+    editor.updateShapes(targets.map((shape) => ({
+      ...shape,
+      meta: { ...shape.meta, [target === "text" ? "mallowTextColor" : "mallowObjectColor"]: value.toLowerCase() },
+      // Use only registered built-in colors in records; metadata controls actual rendering.
+      props: { ...shape.props, color: "black", ...(target === "text" && "labelColor" in shape.props ? { labelColor: "black" } : {}), ...(target === "objects" && "fill" in shape.props ? { fill: "solid" } : {}) },
+    })) as never);
+    if (target === "objects") editor.setStyleForNextShapes(DefaultFillStyle, "solid");
+    editor.setStyleForNextShapes(DefaultColorStyle, "black");
     setHex(value.toLowerCase());
   }
   function applyOpacity(value: number) { setOpacity(value); const selected = editor.getSelectedShapes(); if (selected.length) editor.updateShapes(selected.map((shape) => ({ ...shape, opacity: value / 100 })) as never); }
   function pick(event: React.PointerEvent<HTMLDivElement>) { const rect = event.currentTarget.getBoundingClientRect(); const hue = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * 360; const lightness = 0.85 - Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) * 0.65; apply(hslToHex(hue, 0.9, lightness)); }
-  return <div className="text-colour-control" onPointerDown={(event) => event.stopPropagation()}><fieldset className="colour-target"><legend>Apply colour to</legend><label><input type="radio" checked={target === "text"} onChange={() => setTarget("text")} /> Text</label><label><input type="radio" checked={target === "objects"} onChange={() => setTarget("objects")} /> Objects</label></fieldset><label>{target === "text" ? "Text colour" : "Object colour"}<div className="spectrum" aria-label="Continuous colour palette" role="button" tabIndex={0} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); pick(event); }} onPointerMove={(event) => { if (event.buttons) pick(event); }} /></label><div className="hex-entry"><span aria-hidden="true" style={{ background: hex }} /><input aria-label="Hex colour code" value={hex} onChange={(event) => setHex(event.target.value)} onBlur={() => apply(hex)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); apply(hex); } }} placeholder="#5d43d6" maxLength={7} /><button type="button" onClick={() => apply(hex)} disabled={!HEX.test(hex)}>Apply</button></div><label className="opacity-control">Selected object opacity <output>{opacity}%</output><input aria-label="Selected object opacity" type="range" min="10" max="100" value={opacity} onChange={(event) => applyOpacity(Number(event.target.value))} /><small>100% is fully opaque; lower values make selected objects transparent.</small></label></div>;
+  return <div className="text-colour-control" onPointerDown={(event) => event.stopPropagation()}>{!textOnly && hasText && <fieldset className="colour-target"><legend>Apply colour to</legend><label><input type="radio" checked={target === "objects"} onChange={() => setTarget("objects")} /> Object</label><label><input type="radio" checked={target === "text"} onChange={() => setTarget("text")} /> Text</label></fieldset>}<label>{target === "text" ? "Text colour" : "Object colour"}<div className="spectrum" aria-label="Continuous colour palette" role="button" tabIndex={0} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); pick(event); }} onPointerMove={(event) => { if (event.buttons) pick(event); }} /></label><div className="hex-entry"><span aria-hidden="true" style={{ background: hex }} /><input aria-label="Hex colour code" value={hex} onChange={(event) => setHex(event.target.value)} onBlur={() => apply(hex)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); apply(hex); } }} placeholder="#5d43d6" maxLength={7} /><button type="button" onClick={() => apply(hex)} disabled={!HEX.test(hex)}>Apply</button></div>{!textOnly && <label className="opacity-control">Object opacity <output>{opacity}%</output><input aria-label="Object opacity" type="range" min="10" max="100" value={opacity} onChange={(event) => applyOpacity(Number(event.target.value))} /><small>100% is fully opaque; lower values make selected objects transparent.</small></label>}</div>;
 }
 
 export function BoardCanvas({ boardId, canEdit = true, onCollaboratorsChange }: { boardId: string; canEdit?: boolean; onCollaboratorsChange?: (participants: ActiveParticipant[]) => void }) {
@@ -89,5 +100,5 @@ export function BoardCanvas({ boardId, canEdit = true, onCollaboratorsChange }: 
   }, [store.status]);
   if (store.status === "loading") return <div className="canvas-loading"><div><strong>{slowConnection ? "Collaboration service is taking longer than expected." : "Connecting to the board…"}</strong>{slowConnection && <p>Check that the collaboration worker is running, then refresh this board.</p>}</div></div>;
   if (store.status === "error") return <div className="canvas-loading canvas-error"><div><strong>Couldn’t connect to this board.</strong><p>{store.error.message}</p><button className="button" onClick={() => window.location.reload()}>Retry connection</button></div></div>;
-  return <><Tldraw store={store.store} onMount={setEditor} />{editor && <ActiveParticipants editor={editor} onChange={onCollaboratorsChange} />}{editor && canEdit && <TextColorControl editor={editor} />}</>;
+  return <><Tldraw store={store.store} shapeUtils={mallowShapeUtils} onMount={setEditor} />{editor && <ActiveParticipants editor={editor} onChange={onCollaboratorsChange} />}{editor && canEdit && <SelectionColorControl editor={editor} />}</>;
 }
