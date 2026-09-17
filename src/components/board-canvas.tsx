@@ -31,11 +31,11 @@ const mallowShapeUtils = [
   LineShapeUtil.configure({ getCustomDisplayValues: (_editor, shape) => { const object = customColor(shape, "mallowObjectColor"); return object ? { strokeColor: object } : {}; } }),
 ] as const;
 
-export type ActiveParticipant = { name: string; color: string };
+export type ActiveParticipant = { id: string; name: string; color: string };
 
 function ActiveParticipants({ editor, onChange }: { editor: Editor; onChange?: (participants: ActiveParticipant[]) => void }) {
   const collaborators = useValue("mallow-visible-collaborators", () => editor.getVisibleCollaborators(), [editor]);
-  useEffect(() => { onChange?.(collaborators.map((person) => ({ name: person.userName, color: person.color }))); }, [collaborators, onChange]);
+  useEffect(() => { onChange?.(collaborators.map((person) => ({ id: person.userId, name: person.userName, color: person.color }))); }, [collaborators, onChange]);
   return null;
 }
 
