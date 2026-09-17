@@ -13,3 +13,5 @@ new_sqlite_classes = ["BoardRoom"]
 [[r2_buckets]]
 binding = "BOARD_ASSETS"
 bucket_name = "mallow-board-assets"
+
+# Set HISTORY_CALLBACK_URL and the two secrets with `wrangler secret put` in production.

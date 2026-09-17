@@ -43,6 +43,14 @@ export async function requireOwner(boardId: string, principal: Principal) {
   return board;
 }
 
+/** Owners and editors may change board content and retained board history. */
+export async function requireEditor(boardId: string, principal: Principal) {
+  const access = await getBoardAccessById(boardId, principal);
+  if (!access) throw new Error("Board not found or no longer available.");
+  if (access.role === BoardRole.VIEWER) throw new Error("Editors only.");
+  return access;
+}
+
 export async function updateBoardTitle(boardId: string, principal: Principal, title: string) {
   await requireOwner(boardId, principal);
   return prisma.board.update({ where: { id: boardId }, data: { title: title.trim().slice(0, 120) || "Untitled board" } });

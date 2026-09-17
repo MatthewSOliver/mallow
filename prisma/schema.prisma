@@ -13,6 +13,27 @@ enum BoardRole {
   VIEWER
 }
 
+enum BoardVersionKind {
+  AUTO
+  CHECKPOINT
+  RESTORE
+}
+
+enum ExportKind {
+  PDF
+  PPTX_FIDELITY
+  PPTX_EDITABLE
+  TIMELAPSE_MP4
+}
+
+enum ExportStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELED
+}
+
 model User {
   id              String            @id
   name            String
@@ -94,6 +115,7 @@ model Board {
   updatedAt    DateTime          @updatedAt
   deletedAt    DateTime?
   purgeAt      DateTime?
+  captureCursors Boolean          @default(false)
   ownerUser    User?             @relation("UserOwnedBoards", fields: [ownerUserId], references: [id])
   ownerGuest   GuestIdentity?    @relation("GuestOwnedBoards", fields: [ownerGuestId], references: [id])
   memberships  BoardMembership[]
@@ -101,10 +123,80 @@ model Board {
   shareLinks   BoardShareLink[]
   bans         BoardBan[]
   auditEvents  BoardAuditEvent[]
+  versions     BoardVersion[]
+  replayEvents BoardReplayEvent[]
+  exportJobs   ExportJob[]
 
   @@index([ownerUserId])
   @@index([ownerGuestId])
   @@index([deletedAt, purgeAt])
+}
+
+model BoardVersion {
+  id              String           @id @default(cuid())
+  boardId         String
+  sequence        Int
+  kind            BoardVersionKind
+  label           String?
+  snapshotKey     String
+  documentClock   Int              @default(0)
+  byteSize        Int?
+  actorKey        String
+  sourceVersionId String?
+  expiresAt       DateTime?
+  createdAt       DateTime         @default(now())
+  board           Board            @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  sourceVersion   BoardVersion?    @relation("VersionRestoreSource", fields: [sourceVersionId], references: [id])
+  restores        BoardVersion[]   @relation("VersionRestoreSource")
+  exportJobs      ExportJob[]
+
+  @@unique([boardId, sequence])
+  @@index([boardId, createdAt])
+  @@index([expiresAt])
+}
+
+model BoardReplayEvent {
+  id             String   @id @default(cuid())
+  boardId        String
+  sequence       Int
+  actorKey       String?
+  kind           String
+  objectKey      String?
+  documentClock  Int      @default(0)
+  cursorCaptured Boolean  @default(false)
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+  board          Board    @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  @@unique([boardId, sequence])
+  @@index([boardId, createdAt])
+  @@index([expiresAt])
+}
+
+model ExportJob {
+  id                 String       @id @default(cuid())
+  boardId            String
+  versionId          String?
+  kind               ExportKind
+  status             ExportStatus @default(QUEUED)
+  includeCursors     Boolean      @default(false)
+  timelapseSeconds   Int?
+  requestedByKey     String
+  sourceSnapshotKey  String
+  resultKey          String?
+  error              String?
+  attempts           Int          @default(0)
+  startedAt          DateTime?
+  completedAt        DateTime?
+  expiresAt          DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  board              Board        @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  version            BoardVersion? @relation(fields: [versionId], references: [id], onDelete: SetNull)
+
+  @@index([boardId, createdAt])
+  @@index([status, createdAt])
+  @@index([expiresAt])
 }
 
 model BoardMembership {
