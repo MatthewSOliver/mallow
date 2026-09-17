@@ -29,7 +29,7 @@ export class BoardRoom extends DurableObject<Env> {
   }
 }
 
-export default {
+const worker = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const roomMatch = url.pathname.match(/^\/rooms\/([^/]+)$/);
@@ -52,3 +52,5 @@ export default {
     return new Response("Mallow collaboration worker", { status: 200 });
   },
 };
+
+export default worker;
