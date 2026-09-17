@@ -30,6 +30,11 @@ export async function getBoardAccess(slugValue: string, principal: Principal): P
   return access ? { board, role: access.role, principal } : null;
 }
 
+export async function getBoardAccessById(boardId: string, principal: Principal) {
+  const board = await prisma.board.findUnique({ where: { id: boardId } });
+  return board ? getBoardAccess(board.slug, principal) : null;
+}
+
 export async function requireOwner(boardId: string, principal: Principal) {
   const board = await prisma.board.findUnique({ where: { id: boardId } });
   if (!board || board.deletedAt) throw new Error("Board not found.");
