@@ -34,7 +34,7 @@ function bounds(shapes) {
   return { x: left - 48, y: top - 48, w: Math.max(300, right - left + 96), h: Math.max(180, bottom - top + 96) };
 }
 function textOf(shape) { const value = shape.props?.richText ?? shape.props?.text ?? shape.props?.plainText ?? ""; return Array.isArray(value) ? value.map((item) => item.text ?? "").join("") : typeof value === "string" ? value : ""; }
-function color(shape, fallback = "#1f2937") { const value = shape.props?.color ?? shape.props?.fill; const palette = { black: "#1f2937", grey: "#6b7280", blue: "#3b82f6", green: "#10b981", orange: "#f59e0b", red: "#ef4444", violet: "#8b5cf6", yellow: "#facc15" }; return palette[value] ?? (typeof value === "string" && value.startsWith("#") ? value : fallback); }
+function color(shape, fallback = "#1f2937") { const value = shape.meta?.mallowHexColor ?? shape.props?.color ?? shape.props?.fill; const palette = { black: "#1f2937", grey: "#6b7280", blue: "#3b82f6", green: "#10b981", orange: "#f59e0b", red: "#ef4444", violet: "#8b5cf6", yellow: "#facc15" }; if (typeof value === "string" && /^mallow-[0-9a-f]{6}$/i.test(value)) return `#${value.slice("mallow-".length)}`; return palette[value] ?? (typeof value === "string" && value.startsWith("#") ? value : fallback); }
 function shapeSvg(shape) {
   const x = Number(shape.x) || 0; const y = Number(shape.y) || 0; const w = Number(shape.props?.w) || 180; const h = Number(shape.props?.h) || 100; const stroke = color(shape); const fill = shape.type === "note" ? "#fef08a" : (shape.props?.fill === "none" ? "none" : "#ffffff"); const text = escape(textOf(shape));
   if (shape.type === "arrow" || shape.type === "line") return `<path d="M${x} ${y} L${x + w} ${y + h}" stroke="${stroke}" stroke-width="3" fill="none" marker-end="url(#arrow)"/>`;
