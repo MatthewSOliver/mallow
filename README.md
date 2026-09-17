@@ -12,6 +12,8 @@ For local automatic-history indexing, set `HISTORY_CALLBACK_URL=http://127.0.0.1
 
 Email is previewed to the local server log without `RESEND_API_KEY`; production requires Resend-compatible credentials and `EMAIL_FROM`. Google sign-in activates only when both Google OAuth variables are supplied.
 
+For Google OAuth, add `${BETTER_AUTH_URL}/api/auth/callback/google` as an authorized redirect URI in Google Cloud. Use your local `BETTER_AUTH_URL` for development and the deployed HTTPS application URL in production. First-time Google users choose a Mallow username after Google returns; verified Google identities are automatically linked only to an existing verified Mallow account with the same email.
+
 ## Deployment
 
 Deploy the Next.js app to Vercel with PostgreSQL available to Prisma. Deploy `worker/` to Cloudflare after creating the `mallow-board-assets` R2 bucket and setting `COLLABORATION_TOKEN_SECRET`, `COLLABORATION_WORKER_SECRET`, and `HISTORY_CALLBACK_URL` as Worker secrets/configuration. Set `NEXT_PUBLIC_COLLABORATION_URL` to the deployed Worker WebSocket origin.
