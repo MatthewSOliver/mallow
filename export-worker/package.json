@@ -1,0 +1,6 @@
+{
+  "name": "mallow-export-worker",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node src/index.mjs" }
+}

@@ -32,6 +32,7 @@ async function gunzip(value: ArrayBuffer) {
 export class BoardRoom extends DurableObject<Env> {
   private room: TLSocketRoom<any, Claims>;
   private boardId?: string;
+  private readonly lastReplayAt = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -40,6 +41,9 @@ export class BoardRoom extends DurableObject<Env> {
       // This stays synchronous: snapshots are taken after the edit batch settles via alarm.
       onCommittedChanges: ({ documentClock }) => {
         if (this.boardId) this.ctx.waitUntil(this.markDirty(this.boardId, documentClock));
+      },
+      onAfterReceiveMessage: ({ meta, stringified }) => {
+        if (this.boardId) this.ctx.waitUntil(this.captureReplayEvent(this.boardId, meta, stringified));
       },
     });
   }
@@ -62,6 +66,20 @@ export class BoardRoom extends DurableObject<Env> {
     if (!response.ok) console.warn("Unable to index automatic board version", response.status);
   }
 
+  private async captureReplayEvent(boardId: string, meta: Claims, stringified: string) {
+    if (!await this.ctx.storage.get<boolean>("history:capture-cursors")) return;
+    // Presence packets are frequent. One compact event per person per second is enough for a
+    // smooth cursor overlay while preventing an idle board from producing unbounded data.
+    const now = Date.now(); const previous = this.lastReplayAt.get(meta.principal.key) ?? 0;
+    if (now - previous < 1_000) return;
+    this.lastReplayAt.set(meta.principal.key, now);
+    const objectKey = `history/${boardId}/replay/${now}-${crypto.randomUUID()}.json.gz`;
+    const bytes = await gzip(JSON.stringify({ at: now, principal: meta.principal, message: stringified }));
+    await this.env.BOARD_ASSETS.put(objectKey, bytes, { httpMetadata: { contentType: "application/gzip", contentEncoding: "gzip" } });
+    if (!this.env.HISTORY_CALLBACK_URL) return;
+    await fetch(new URL("/api/internal/history/replay", this.env.HISTORY_CALLBACK_URL), { method: "POST", headers: { "Content-Type": "application/json", "x-mallow-internal": this.env.COLLABORATION_WORKER_SECRET }, body: JSON.stringify({ boardId, objectKey, actorKey: meta.principal.key, cursorCaptured: true, documentClock: this.room.getCurrentDocumentClock() }) });
+  }
+
   async alarm() {
     const [boardId, dirty] = await Promise.all([this.ctx.storage.get<string>("history:board-id"), this.ctx.storage.get<boolean>("history:dirty")]);
     if (!boardId || !dirty) return;
@@ -80,17 +98,26 @@ export class BoardRoom extends DurableObject<Env> {
     return this.saveSnapshot(boardId);
   }
 
+  private async readSnapshot(boardId: string, snapshotKey: string) {
+    if (!snapshotKey.startsWith(`history/${boardId}/snapshots/`)) throw new Error("Snapshot does not belong to this board.");
+    const object = await this.env.BOARD_ASSETS.get(snapshotKey);
+    if (!object) throw new Error("Snapshot not found.");
+    return JSON.parse(await gunzip(await object.arrayBuffer()));
+  }
+
   async fetch(request: Request) {
     const url = new URL(request.url);
-    const internal = url.pathname.match(/^\/internal\/boards\/([^/]+)\/history\/(snapshot|restore)$/);
+    const internal = url.pathname.match(/^\/internal\/boards\/([^/]+)\/history\/(snapshot|restore|source|cursor-capture)$/);
     if (internal) {
       if (!hasInternalAccess(request, this.env)) return new Response("Unauthorized", { status: 401 });
       const [, boardId, action] = internal;
       this.boardId = boardId;
       try {
         if (action === "snapshot") return Response.json(await this.saveSnapshot(boardId));
-        const body = await request.json<{ snapshotKey?: string }>();
+        const body = await request.json<{ snapshotKey?: string; enabled?: boolean }>();
+        if (action === "cursor-capture") { await this.ctx.storage.put("history:capture-cursors", Boolean(body.enabled)); return Response.json({ enabled: Boolean(body.enabled) }); }
         if (!body.snapshotKey) return Response.json({ error: "Missing snapshot key." }, { status: 400 });
+        if (action === "source") return Response.json(await this.readSnapshot(boardId, body.snapshotKey));
         return Response.json(await this.restoreSnapshot(boardId, body.snapshotKey));
       } catch (error) { return Response.json({ error: error instanceof Error ? error.message : "History operation failed." }, { status: 400 }); }
     }
@@ -109,10 +136,26 @@ const worker = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const roomMatch = url.pathname.match(/^\/rooms\/([^/]+)$/);
-    const internalMatch = url.pathname.match(/^\/internal\/boards\/([^/]+)\/history\/(snapshot|restore)$/);
+    const internalMatch = url.pathname.match(/^\/internal\/boards\/([^/]+)\/history\/(snapshot|restore|source|cursor-capture)$/);
     if (internalMatch) {
       if (!hasInternalAccess(request, env)) return new Response("Unauthorized", { status: 401 });
       return env.BOARD_ROOM.getByName(internalMatch[1]).fetch(request);
+    }
+    const exportMatch = url.pathname.match(/^\/internal\/exports\/([a-zA-Z0-9._-]+)$/);
+    if (exportMatch) {
+      if (!hasInternalAccess(request, env)) return new Response("Unauthorized", { status: 401 });
+      const key = `exports/${exportMatch[1]}`;
+      if (request.method === "PUT") { await env.BOARD_ASSETS.put(key, request.body, { httpMetadata: { contentType: request.headers.get("content-type") ?? "application/octet-stream" } }); return new Response(null, { status: 201 }); }
+      if (request.method === "GET") { const object = await env.BOARD_ASSETS.get(key); return object ? new Response(object.body, { headers: { "Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream" } }) : new Response("Not found", { status: 404 }); }
+      if (request.method === "DELETE") { await env.BOARD_ASSETS.delete(key); return new Response(null, { status: 204 }); }
+      return new Response("Method not allowed", { status: 405 });
+    }
+    if (url.pathname === "/internal/objects" && request.method === "DELETE") {
+      if (!hasInternalAccess(request, env)) return new Response("Unauthorized", { status: 401 });
+      const body = await request.json<{ keys?: unknown }>();
+      const keys = Array.isArray(body.keys) ? body.keys.filter((key): key is string => typeof key === "string" && (key.startsWith("history/") || key.startsWith("exports/"))) : [];
+      if (keys.length) await env.BOARD_ASSETS.delete(keys);
+      return Response.json({ deleted: keys.length });
     }
     if (roomMatch) {
       try {

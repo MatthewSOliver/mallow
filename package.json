@@ -15,7 +15,8 @@
     "db:migrate": "prisma migrate dev",
     "worker:typecheck": "tsc --project worker/tsconfig.json --noEmit",
     "worker:dev": "wrangler dev --config worker/wrangler.toml",
-    "worker:deploy": "wrangler deploy --config worker/wrangler.toml"
+    "worker:deploy": "wrangler deploy --config worker/wrangler.toml",
+    "export:worker": "node export-worker/src/index.mjs"
   },
   "dependencies": {
     "@better-auth/prisma-adapter": "^1.7.5",
@@ -25,9 +26,12 @@
     "better-auth": "^1.7.5",
     "jose": "^6.0.0",
     "next": "^16.0.0",
+    "pdf-lib": "^1.17.1",
     "pg": "^8.16.0",
+    "pptxgenjs": "^4.0.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "sharp": "^0.35.4",
     "tldraw": "^5.4.2",
     "zod": "^4.0.0"
   },

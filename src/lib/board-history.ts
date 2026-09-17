@@ -26,6 +26,10 @@ export async function callHistoryWorker<T>(path: string, body?: unknown): Promis
   return result as T;
 }
 
+export async function getExportSource(boardId: string, snapshotKey: string) {
+  return callHistoryWorker<unknown>(`/internal/boards/${boardId}/history/source`, { snapshotKey });
+}
+
 async function nextSequence(boardId: string) {
   const latest = await prisma.boardVersion.findFirst({ where: { boardId }, orderBy: { sequence: "desc" }, select: { sequence: true } });
   return (latest?.sequence ?? 0) + 1;
@@ -67,8 +71,22 @@ export async function restoreVersion(boardId: string, versionId: string, princip
 export async function setCursorCapture(boardId: string, principal: Principal, enabled: boolean) {
   await requireOwner(boardId, principal);
   const board = await prisma.board.update({ where: { id: boardId }, data: { captureCursors: enabled } });
+  await callHistoryWorker(`/internal/boards/${boardId}/history/cursor-capture`, { enabled });
   await prisma.boardAuditEvent.create({ data: { boardId, actorKey: principal.key, action: "history.cursor-capture.updated", details: { enabled } } });
   return board.captureCursors;
+}
+
+/** Called only by the collaboration worker. Cursor events are never accepted from browsers. */
+export async function recordReplayEvent(input: { boardId: string; objectKey: string; documentClock?: number; actorKey?: string; cursorCaptured?: boolean }) {
+  const board = await prisma.board.findUnique({ where: { id: input.boardId }, select: { id: true, deletedAt: true } });
+  if (!board || board.deletedAt) return null;
+  return prisma.$transaction(async (tx) => {
+    const previous = await tx.boardReplayEvent.findFirst({ where: { boardId: input.boardId }, orderBy: { sequence: "desc" }, select: { sequence: true } });
+    return tx.boardReplayEvent.create({ data: {
+      boardId: input.boardId, sequence: (previous?.sequence ?? 0) + 1, actorKey: input.actorKey, kind: "sync-message", objectKey: input.objectKey,
+      documentClock: input.documentClock ?? 0, cursorCaptured: Boolean(input.cursorCaptured), expiresAt: new Date(Date.now() + AUTOMATIC_RETENTION_MS),
+    } });
+  });
 }
 
 export async function listHistory(boardId: string, principal: Principal) {
@@ -113,10 +131,17 @@ export async function recordAutomaticVersion(input: { boardId: string; snapshotK
 
 export async function expireHistory() {
   const now = new Date();
+  const [expiredVersions, expiredReplayEvents, expiredExports] = await Promise.all([
+    prisma.boardVersion.findMany({ where: { expiresAt: { lte: now } }, select: { snapshotKey: true } }),
+    prisma.boardReplayEvent.findMany({ where: { expiresAt: { lte: now } }, select: { objectKey: true } }),
+    prisma.exportJob.findMany({ where: { expiresAt: { lte: now }, status: { in: [ExportStatus.COMPLETED, ExportStatus.FAILED, ExportStatus.CANCELED] } }, select: { resultKey: true } }),
+  ]);
   const [versions, replayEvents, exports] = await prisma.$transaction([
     prisma.boardVersion.deleteMany({ where: { expiresAt: { lte: now } } }),
     prisma.boardReplayEvent.deleteMany({ where: { expiresAt: { lte: now } } }),
     prisma.exportJob.deleteMany({ where: { expiresAt: { lte: now }, status: { in: [ExportStatus.COMPLETED, ExportStatus.FAILED, ExportStatus.CANCELED] } } }),
   ]);
+  const keys = [...expiredVersions.map((item) => item.snapshotKey), ...expiredReplayEvents.map((item) => item.objectKey), ...expiredExports.map((item) => item.resultKey)].filter((key): key is string => Boolean(key));
+  if (keys.length && process.env.COLLABORATION_WORKER_URL && process.env.COLLABORATION_WORKER_SECRET) await fetch(new URL("/internal/objects", process.env.COLLABORATION_WORKER_URL), { method: "DELETE", headers: { "Content-Type": "application/json", "x-mallow-internal": process.env.COLLABORATION_WORKER_SECRET }, body: JSON.stringify({ keys }) });
   return { versions: versions.count, replayEvents: replayEvents.count, exports: exports.count };
 }
