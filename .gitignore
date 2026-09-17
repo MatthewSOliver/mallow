@@ -2,6 +2,7 @@ node_modules
 .next
 .env
 .env.local
+worker/.dev.vars
 coverage
 playwright-report
 test-results
