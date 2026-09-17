@@ -39,8 +39,11 @@ export class BoardRoom extends DurableObject<Env> {
     this.room = new TLSocketRoom({
       storage: new SQLiteSyncStorage({ sql: new DurableObjectSqliteSyncWrapper(ctx.storage) }),
       // This stays synchronous: snapshots are taken after the edit batch settles via alarm.
-      onCommittedChanges: ({ documentClock }) => {
-        if (this.boardId) this.ctx.waitUntil(this.markDirty(this.boardId, documentClock));
+      onCommittedChanges: ({ diff, documentClock }) => {
+        if (this.boardId) {
+          this.ctx.waitUntil(this.markDirty(this.boardId, documentClock));
+          this.ctx.waitUntil(this.captureDocumentDiff(this.boardId, diff, documentClock));
+        }
       },
       onAfterReceiveMessage: ({ meta, stringified }) => {
         if (this.boardId) this.ctx.waitUntil(this.captureReplayEvent(this.boardId, meta, stringified));
@@ -77,7 +80,15 @@ export class BoardRoom extends DurableObject<Env> {
     const bytes = await gzip(JSON.stringify({ at: now, principal: meta.principal, message: stringified }));
     await this.env.BOARD_ASSETS.put(objectKey, bytes, { httpMetadata: { contentType: "application/gzip", contentEncoding: "gzip" } });
     if (!this.env.HISTORY_CALLBACK_URL) return;
-    await fetch(new URL("/api/internal/history/replay", this.env.HISTORY_CALLBACK_URL), { method: "POST", headers: { "Content-Type": "application/json", "x-mallow-internal": this.env.COLLABORATION_WORKER_SECRET }, body: JSON.stringify({ boardId, objectKey, actorKey: meta.principal.key, cursorCaptured: true, documentClock: this.room.getCurrentDocumentClock() }) });
+    await fetch(new URL("/api/internal/history/replay", this.env.HISTORY_CALLBACK_URL), { method: "POST", headers: { "Content-Type": "application/json", "x-mallow-internal": this.env.COLLABORATION_WORKER_SECRET }, body: JSON.stringify({ boardId, objectKey, actorKey: meta.principal.key, cursorCaptured: true, kind: "cursor-message", documentClock: this.room.getCurrentDocumentClock() }) });
+  }
+
+  private async captureDocumentDiff(boardId: string, diff: unknown, documentClock: number) {
+    const objectKey = `history/${boardId}/replay/${documentClock}-${crypto.randomUUID()}.json.gz`;
+    const bytes = await gzip(JSON.stringify({ documentClock, diff }));
+    await this.env.BOARD_ASSETS.put(objectKey, bytes, { httpMetadata: { contentType: "application/gzip", contentEncoding: "gzip" } });
+    if (!this.env.HISTORY_CALLBACK_URL) return;
+    await fetch(new URL("/api/internal/history/replay", this.env.HISTORY_CALLBACK_URL), { method: "POST", headers: { "Content-Type": "application/json", "x-mallow-internal": this.env.COLLABORATION_WORKER_SECRET }, body: JSON.stringify({ boardId, objectKey, documentClock, kind: "document-diff" }) });
   }
 
   async alarm() {

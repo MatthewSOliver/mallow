@@ -71,13 +71,13 @@ export async function setCursorCapture(boardId: string, principal: Principal, en
 }
 
 /** Called only by the collaboration worker. Cursor events are never accepted from browsers. */
-export async function recordReplayEvent(input: { boardId: string; objectKey: string; documentClock?: number; actorKey?: string; cursorCaptured?: boolean }) {
+export async function recordReplayEvent(input: { boardId: string; objectKey: string; documentClock?: number; actorKey?: string; cursorCaptured?: boolean; kind?: string }) {
   const board = await prisma.board.findUnique({ where: { id: input.boardId }, select: { id: true, deletedAt: true } });
   if (!board || board.deletedAt) return null;
   return prisma.$transaction(async (tx) => {
     const previous = await tx.boardReplayEvent.findFirst({ where: { boardId: input.boardId }, orderBy: { sequence: "desc" }, select: { sequence: true } });
     return tx.boardReplayEvent.create({ data: {
-      boardId: input.boardId, sequence: (previous?.sequence ?? 0) + 1, actorKey: input.actorKey, kind: "sync-message", objectKey: input.objectKey,
+      boardId: input.boardId, sequence: (previous?.sequence ?? 0) + 1, actorKey: input.actorKey, kind: input.kind ?? "document-diff", objectKey: input.objectKey,
       documentClock: input.documentClock ?? 0, cursorCaptured: Boolean(input.cursorCaptured), expiresAt: automaticVersionExpiry(),
     } });
   });
