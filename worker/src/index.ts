@@ -172,6 +172,7 @@ export class BoardRoom extends DurableObject<Env> {
 const worker = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/health") return Response.json({ ok: true });
     const roomMatch = url.pathname.match(/^\/rooms\/([^/]+)$/);
     const internalMatch = url.pathname.match(/^\/internal\/boards\/([^/]+)\/history\/(snapshot|restore|source|cursor-capture)$/);
     if (internalMatch) {
